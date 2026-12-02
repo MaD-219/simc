@@ -1,0 +1,80 @@
+name: Build Win64 Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_gui:
+        description: "Include Qt6 GUI (SimulationCraft.exe)"
+        type: boolean
+        default: true
+      run_smoke_test:
+        description: "Run quick CI.simc smoke test before packaging"
+        type: boolean
+        default: true
+  # Uncomment if you also want automatic builds on every push to your branch:
+  # push:
+  #   branches: [midnight]
+
+env:
+  CMAKE_BUILD_DIR: ${{ github.workspace }}/builddir
+
+jobs:
+  build-win64:
+    name: win64 Release (.7z)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup MSVC x64 toolchain
+        uses: step-security/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt6
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_gui }}
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.*"
+          arch: win64_msvc2022_64
+          modules: "qtwebengine qtwebchannel qtpositioning"
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          $buildGui = if ("${{ github.event_name }}" -ne "workflow_dispatch" -or "${{ inputs.build_gui }}" -eq "true") { "ON" } else { "OFF" }
+          $cmakeArgs = @(
+            "-B", "${{ env.CMAKE_BUILD_DIR }}",
+            "-G", "Ninja",
+            "-DBUILD_GUI=$buildGui",
+            "-DBUILD_TESTING=OFF",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=1",
+            "-DCPACK_SYSTEM_NAME=win64"
+          )
+          if ("${{ secrets.SC_DEFAULT_APIKEY }}" -ne "") {
+            $cmakeArgs += "-DSC_DEFAULT_APIKEY=${{ secrets.SC_DEFAULT_APIKEY }}"
+          }
+          cmake @cmakeArgs
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build "${{ env.CMAKE_BUILD_DIR }}" --target all
+
+      - name: Smoke Test
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_smoke_test }}
+        shell: pwsh
+        run: |
+          & "${{ env.CMAKE_BUILD_DIR }}/simc.exe" profiles/CI.simc iterations=5 output=nul html=nul json2=nul cleanup_threads=1
+
+      - name: Package (.7z)
+        shell: pwsh
+        run: cmake --build "${{ env.CMAKE_BUILD_DIR }}" --target package
+
+      - name: Upload .7z artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simc-win64-${{ github.sha }}
+          path: ${{ env.CMAKE_BUILD_DIR }}/*.7z
+          if-no-files-found: error
